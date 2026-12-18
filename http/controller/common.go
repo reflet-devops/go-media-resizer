@@ -30,8 +30,12 @@ func init() {
 	}
 }
 
+func parseHeader(headerValue string) []string {
+	return strings.Split(strings.NewReplacer(" ", "", ";", ",").Replace(headerValue), ",")
+}
+
 func DetectFormatFromHeaderAccept(ctx *context.Context, acceptHeaderValue string, opts *types.ResizeOption) {
-	acceptedFormat := strings.Split(acceptHeaderValue, ",")
+	acceptedFormat := parseHeader(acceptHeaderValue)
 
 	if slices.Contains(types.TypesImages, opts.OriginFormat) {
 		if ctx.Config.EnableFormatAutoAVIF && slices.Contains([]string{types.TypeFormatAuto, types.TypeAVIF}, opts.Format) && slices.Contains(acceptedFormat, types.MimeTypeAVIF) {
@@ -52,7 +56,10 @@ func SendStream(ctx *context.Context, c echo.Context, opts *types.ResizeOption, 
 		resetOptResize(ctx, opts)
 	}()
 	extraData := map[string]interface{}{}
-	vary := []string{echo.HeaderAccept}
+	vary := []string{}
+	if slices.Contains(types.TypesImages, opts.OriginFormat) {
+		vary = append(vary, echo.HeaderAccept)
+	}
 	acceptHeaderValue := c.Request().Header.Get(echo.HeaderAccept)
 	DetectFormatFromHeaderAccept(ctx, acceptHeaderValue, opts)
 
@@ -81,7 +88,9 @@ func SendStream(ctx *context.Context, c echo.Context, opts *types.ResizeOption, 
 
 	c.Response().Header().Add("Date", time.Now().In(TimeLocationGMT).Format(time.RFC1123))
 	c.Response().Header().Add("ETag", contentHash)
-	c.Response().Header().Add(echo.HeaderVary, strings.Join(vary, ", "))
+	if len(vary) > 0 {
+		c.Response().Header().Add(echo.HeaderVary, strings.Join(vary, ", "))
+	}
 	if opts.HasTags() {
 		c.Response().Header().Add(route.CacheTagHeader, opts.TagsString())
 	}

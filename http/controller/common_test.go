@@ -18,6 +18,65 @@ import (
 	"github.com/stretchr/testify/assert"
 )
 
+func TestParseHeader(t *testing.T) {
+	tests := []struct {
+		name        string
+		headerValue string
+		want        []string
+	}{
+		{
+			name:        "empty",
+			headerValue: "",
+			want:        []string{""},
+		},
+		{
+			name:        "singleValue",
+			headerValue: "image/webp",
+			want:        []string{"image/webp"},
+		},
+		{
+			name:        "multipleValuesWithoutSpaces",
+			headerValue: "image/avif,image/webp,image/png",
+			want:        []string{"image/avif", "image/webp", "image/png"},
+		},
+		{
+			name:        "multipleValuesWithSpaces",
+			headerValue: "image/avif, image/webp,  image/png",
+			want:        []string{"image/avif", "image/webp", "image/png"},
+		},
+		{
+			name:        "valueWithQValue",
+			headerValue: "image/webp;q=0.9",
+			want:        []string{"image/webp", "q=0.9"},
+		},
+		{
+			name:        "valueWithQValueAndSpaces",
+			headerValue: "image/webp ; q=0.9",
+			want:        []string{"image/webp", "q=0.9"},
+		},
+		{
+			name:        "multipleValuesWithQValuesAndSpaces",
+			headerValue: "image/avif, image/webp;q=0.9, */*;q=0.8",
+			want:        []string{"image/avif", "image/webp", "q=0.9", "*/*", "q=0.8"},
+		},
+		{
+			name:        "browserAcceptHeader",
+			headerValue: "image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8",
+			want:        []string{"image/avif", "image/webp", "image/apng", "image/svg+xml", "image/*", "*/*", "q=0.8"},
+		},
+		{
+			name:        "valueWithMultipleParameters",
+			headerValue: "text/html;level=1;q=0.5",
+			want:        []string{"text/html", "level=1", "q=0.5"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, parseHeader(tt.headerValue))
+		})
+	}
+}
+
 func TestDetectFormatFromHeaderAccept(t *testing.T) {
 
 	tests := []struct {
@@ -91,6 +150,34 @@ func TestDetectFormatFromHeaderAccept(t *testing.T) {
 			want:                 &types.ResizeOption{OriginFormat: types.TypePNG, Format: types.TypePNG},
 		},
 		{
+			name:                 "detectFormatWebpWithAutoAndSpacesInAcceptHeader",
+			enableFormatAutoAVIF: true,
+			acceptHeaderValue:    "image/jpeg, image/webp",
+			opts:                 &types.ResizeOption{OriginFormat: types.TypePNG, Format: types.TypeFormatAuto},
+			want:                 &types.ResizeOption{OriginFormat: types.TypePNG, Format: types.TypeWEBP},
+		},
+		{
+			name:                 "detectFormatWebpWithAutoAndQValueInAcceptHeader",
+			enableFormatAutoAVIF: true,
+			acceptHeaderValue:    "image/jpeg,image/webp;q=0.9,*/*;q=0.8",
+			opts:                 &types.ResizeOption{OriginFormat: types.TypePNG, Format: types.TypeFormatAuto},
+			want:                 &types.ResizeOption{OriginFormat: types.TypePNG, Format: types.TypeWEBP},
+		},
+		{
+			name:                 "detectFormatAvifWithAutoAndSpacesAndQValueInAcceptHeader",
+			enableFormatAutoAVIF: true,
+			acceptHeaderValue:    "image/avif ; q=0.9, image/webp",
+			opts:                 &types.ResizeOption{OriginFormat: types.TypePNG, Format: types.TypeFormatAuto},
+			want:                 &types.ResizeOption{OriginFormat: types.TypePNG, Format: types.TypeAVIF},
+		},
+		{
+			name:                 "detectFormatPdfWithAutoAndWebpAcceptHeader",
+			enableFormatAutoAVIF: true,
+			acceptHeaderValue:    "image/webp",
+			opts:                 &types.ResizeOption{OriginFormat: types.TypePDF, Format: types.TypeFormatAuto},
+			want:                 &types.ResizeOption{OriginFormat: types.TypePDF, Format: types.TypePDF},
+		},
+		{
 			name:                 "detectFormatPngWithAuto",
 			enableFormatAutoAVIF: true,
 			acceptHeaderValue:    "image/png",
@@ -136,6 +223,7 @@ func TestSendStream(t *testing.T) {
 				assert.Equal(t, types.MimeTypeText, rec.Header().Get(echo.HeaderContentType))
 				assert.Equal(t, "tag1", rec.Header().Get(route.CacheTagHeader))
 				assert.Equal(t, "foo", rec.Header().Get("X-Custom"))
+				assert.Empty(t, rec.Header().Get(echo.HeaderVary))
 				assert.Equal(t, []byte("hello"), rec.Body.Bytes())
 			},
 			wantErr: assert.NoError,
@@ -171,6 +259,7 @@ func TestSendStream(t *testing.T) {
 				assert.Equal(t, http.StatusOK, rec.Code)
 				assert.Equal(t, types.MimeTypeAVIF, rec.Header().Get(echo.HeaderContentType))
 				assert.Equal(t, "foo", rec.Header().Get("X-Custom"))
+				assert.Equal(t, echo.HeaderAccept, rec.Header().Get(echo.HeaderVary))
 				assert.NotEmpty(t, rec.Body.Bytes())
 			},
 			wantErr: assert.NoError,
