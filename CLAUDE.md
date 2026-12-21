@@ -8,7 +8,12 @@ This is a Go-based media resizer service that provides HTTP endpoints for image 
 
 ## Prerequisites
 
-Before building or running the project, install required system dependencies:
+Before building or running the project, install required system dependencies (libvips, via cgo):
+
+```bash
+# Debian 13 / Ubuntu 24.04
+sudo apt-get install libvips-dev libheif-plugin-aomenc libheif-plugin-dav1d
+```
 
 ## Architecture
 
@@ -16,7 +21,7 @@ Before building or running the project, install required system dependencies:
 
 - **CLI Layer** (`cli/`): Cobra-based command line interface with configuration management
 - **HTTP Server** (`http/`): Echo-based HTTP server with project-based routing and middleware
-- **Media Processing** (`resize/`): Image resizing and format conversion using imaging library
+- **Media Processing** (`transform/`): Image resizing, adjustments and format conversion using libvips (govips)
 - **Storage Abstraction** (`storage/`): Pluggable storage backends (filesystem, MinIO S3)
 - **Cache Purging** (`cache_purge/`): Support for Varnish and Cloudflare cache invalidation
 - **Configuration** (`config/`): YAML-based configuration with validation

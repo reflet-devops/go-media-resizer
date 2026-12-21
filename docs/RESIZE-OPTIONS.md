@@ -162,17 +162,8 @@ default_resize:
 - Newest format with best compression
 - ~50% smaller than JPEG with same quality
 - Limited browser support (~90%)
-- Requires `libaom-dev` system dependency
-
-> [!WARNING]
-> This application uses a WebAssembly (WASM) library for AVIF format encoding ([gen2brain/avif](https://github.com/gen2brain/avif)).
-> While this provides good compatibility and stability, 
-> the WASM implementation shows reduced performance when encoding large files due to
-> the inherent limitations of the WebAssembly runtime.
-> 
-> The native AOM library offers significantly faster encoding performance, 
-> particularly for large image files. However, 
-> this library suffers from memory leaks that can cause memory consumption to increase over time during prolonged usage.
+- Requires the `libheif-plugin-aomenc` system package (AV1 encoder used by libvips through libheif)
+- Encoding is CPU intensive: it uses a fast encoder effort (1 on a 0-9 scale), with quality 60
 
 #### Auto Format Selection
 
@@ -210,6 +201,8 @@ default_resize:
 ```
 
 #### Fit Options
+
+All fit modes apply the EXIF orientation of the source image before resizing (the output has no metadata).
 
 **`scale-down`** (default)
 - Scales image proportionally to fit within dimensions

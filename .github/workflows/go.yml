@@ -23,7 +23,7 @@ jobs:
       - name: "Install dependencies"
         run: |
           sudo apt-get update
-          sudo apt-get install -y libaom-dev libwebp-dev
+          sudo apt-get install -y libvips-dev libheif-plugin-aomenc libheif-plugin-dav1d
 
       - name: Get dependencies
         run: go mod download

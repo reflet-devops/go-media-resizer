@@ -11,6 +11,7 @@ const DefaultRequestTimeout = 2 * time.Second
 const DefaultBufferPoolSize = 5 // Value in Mo
 const DefaultMaxSourceWidth = 4096
 const DefaultMaxSourceHeight = 4096
+const DefaultImageConcurrency = 1
 
 const (
 	SourceLimitModeOff         = "off"
@@ -37,6 +38,13 @@ type Config struct {
 	Projects             []Project         `mapstructure:"projects" validate:"unique-project-cfg,required,unique=ID,min=1,dive"`
 	BufferPoolSize       int               `mapstructure:"buffer_pool_size" validate:"min=1"`
 	SourceLimit          SourceLimitConfig `mapstructure:"source_limit" validate:"required"`
+	Image                ImageConfig       `mapstructure:"image"`
+}
+
+// ImageConfig configures the image processing library (libvips).
+type ImageConfig struct {
+	// Concurrency is the number of threads used to process one image (0 = number of CPUs).
+	Concurrency int `mapstructure:"concurrency" validate:"min=0"`
 }
 
 type Project struct {
@@ -146,5 +154,6 @@ func DefaultConfig() *Config {
 			MaxWidth:  DefaultMaxSourceWidth,
 			MaxHeight: DefaultMaxSourceHeight,
 		},
+		Image: ImageConfig{Concurrency: DefaultImageConcurrency},
 	}
 }

@@ -45,20 +45,25 @@ docker run -p 8080:8080 -v ./tmp/config.yml:/config.yml go-media-resizer start -
 
 #### System Requirements
 
-##### Debian/Ubuntu:
+Image processing relies on [libvips](https://www.libvips.org/) (cgo). The libheif plugins `aomenc` and `dav1d` are needed to encode and decode AVIF.
+
+##### Debian 13/Ubuntu 24.04:
 ```bash
 sudo apt-get update
-sudo apt-get install libaom-dev libwebp-dev
+# Build
+sudo apt-get install libvips-dev libheif-plugin-aomenc libheif-plugin-dav1d
+# Runtime only (Debian 13)
+sudo apt-get install libvips42t64 libheif-plugin-aomenc libheif-plugin-dav1d
 ```
 
 ##### RHEL/CentOS/Fedora:
 ```bash
-sudo dnf install libaom-devel libwebp-devel
+sudo dnf install vips-devel vips-heif
 ```
 
 ##### macOS:
 ```bash
-brew install webp libaom
+brew install vips
 ```
 
 #### Build Process

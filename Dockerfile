@@ -1,10 +1,10 @@
-FROM golang:1.24-bookworm AS builder
+FROM golang:1.25-trixie AS builder
 ARG VERSION="main"
 ARG COMMIT_SHORT="snapshot"
 
 RUN apt-get update \
-  && apt-get install --force-yes -y \
-  libwebp-dev \
+  && apt-get install -y --no-install-recommends \
+  libvips-dev \
   pkg-config
 
 RUN mkdir /app
@@ -13,15 +13,16 @@ COPY go.mod go.sum ./
 RUN go mod download
 ENV LDFLAGS=" -s -w -X github.com/reflet-devops/go-media-resizer/version.Version=${VERSION} -X github.com/reflet-devops/go-media-resizer/version.Commit=${COMMIT_SHORT}"
 COPY . .
-RUN CGO_ENABLED=1 go build -tags=nodynamic -ldflags "${LDFLAGS}" -o go-media-resizer
+RUN CGO_ENABLED=1 go build -ldflags "${LDFLAGS}" -o go-media-resizer
 
-FROM debian:12
+FROM debian:13
 
+# libheif plugins: aomenc encodes AVIF, dav1d decodes it.
 RUN apt-get update \
-  && apt-get install --force-yes -y \
-  libaom-dev \
-  libavif-dev \
-  libwebp-dev \
+  && apt-get install -y --no-install-recommends \
+  libvips42t64 \
+  libheif-plugin-aomenc \
+  libheif-plugin-dav1d \
   && rm -rf /var/lib/apt/lists/*
 
 RUN mkdir -p /etc/go-media-resizer /var/log/go-media-resizer /var/run/go-media-resizer && \

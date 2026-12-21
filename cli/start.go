@@ -11,6 +11,7 @@ import (
 
 	"github.com/reflet-devops/go-media-resizer/context"
 	"github.com/reflet-devops/go-media-resizer/http"
+	"github.com/reflet-devops/go-media-resizer/transform"
 	"github.com/spf13/afero"
 	"github.com/spf13/cobra"
 )
@@ -25,6 +26,11 @@ func GetStartCmd(ctx *context.Context) *cobra.Command {
 
 func GetStartRunFn(ctx *context.Context) func(*cobra.Command, []string) error {
 	return func(cmd *cobra.Command, args []string) error {
+		errVips := transform.Startup(transform.Config{Concurrency: ctx.Config.Image.Concurrency}, ctx.Logger)
+		if errVips != nil {
+			return fmt.Errorf("failed to start image processing library: %w", errVips)
+		}
+
 		e, err := http.CreateServerHTTP(ctx)
 		if err != nil {
 			return err
