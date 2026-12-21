@@ -54,6 +54,13 @@ request_timeout: "2s"
 # Controls the size of pre-allocated byte buffers used for image processing
 buffer_pool_size: 5
 
+# Image processing (libvips)
+image:
+  # Threads used to process one image (default: 1, 0 = number of CPUs).
+  # Requests are already processed in parallel: 1 keeps the memory low under load,
+  # a higher value lowers the latency of a single request (mostly AVIF encoding) at the cost of memory.
+  concurrency: 1
+
 # Source image dimension limits (see Source Limit section)
 source_limit:
   mode: "off"
@@ -209,7 +216,7 @@ default_resize:
 
 ## Source Limit Configuration
 
-Resizing images with very large dimensions (e.g. 18000x18000) can consume a significant amount of RAM, as the full image must be decoded into memory before processing. The `source_limit` configuration allows you to control the behavior when the source image exceeds the specified dimensions.
+Resizing images with very large dimensions (e.g. 18000x18000) can consume a significant amount of RAM: JPEG and WebP are decoded directly at a reduced size (shrink-on-load), but formats such as PNG must be fully decoded. The `source_limit` configuration allows you to control the behavior when the source image exceeds the specified dimensions.
 
 ```yaml
 source_limit:

@@ -2,30 +2,44 @@ package transform
 
 import (
 	"bytes"
-	"crypto/sha256"
-	"encoding/hex"
-	"fmt"
 	"image"
-	"io"
+	"image/png"
 	"os"
-	"path/filepath"
-	"strings"
 	"testing"
 
-	"github.com/disintegration/imaging"
-	"github.com/gen2brain/avif"
-	"github.com/kolesa-team/go-webp/webp"
+	"github.com/davidbyttow/govips/v2/vips"
 	"github.com/reflet-devops/go-media-resizer/config"
-	"github.com/reflet-devops/go-media-resizer/hash"
 	"github.com/reflet-devops/go-media-resizer/types"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
+
+const (
+	fixtureJPEG = "../fixtures/paysage.jpg" // 1440x960
+	fixturePNG  = "../fixtures/paysage.png" // 1440x960
+)
+
+func readFixture(t *testing.T, path string) []byte {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	return data
+}
+
+// decodeHeader returns the header of an encoded image.
+func decodeHeader(t *testing.T, data []byte) *vips.ImageRef {
+	t.Helper()
+	img, err := vips.NewImageFromBuffer(data)
+	require.NoError(t, err)
+	t.Cleanup(img.Close)
+	return img
+}
 
 func TestValidateSourceDimensions(t *testing.T) {
 	createPNG := func(w, h int) *bytes.Buffer {
 		img := image.NewRGBA(image.Rect(0, 0, w, h))
 		buf := &bytes.Buffer{}
-		_ = imaging.Encode(buf, img, imaging.PNG)
+		_ = png.Encode(buf, img)
 		return buf
 	}
 
@@ -33,6 +47,7 @@ func TestValidateSourceDimensions(t *testing.T) {
 		name        string
 		data        *bytes.Buffer
 		sourceLimit config.SourceLimitConfig
+		wantCfg     image.Config
 		wantErr     bool
 		errSubstr   string
 	}{
@@ -40,35 +55,43 @@ func TestValidateSourceDimensions(t *testing.T) {
 			name:        "modeOff",
 			data:        createPNG(5000, 5000),
 			sourceLimit: config.SourceLimitConfig{Mode: config.SourceLimitModeOff, MaxWidth: 4096, MaxHeight: 4096},
-			wantErr:     false,
+			wantCfg:     image.Config{},
 		},
 		{
 			name:        "withinLimits",
 			data:        createPNG(100, 100),
 			sourceLimit: config.SourceLimitConfig{Mode: config.SourceLimitModeError, MaxWidth: 4096, MaxHeight: 4096},
-			wantErr:     false,
+			wantCfg:     image.Config{Width: 100, Height: 100},
 		},
 		{
 			name:        "exactLimits",
 			data:        createPNG(4096, 4096),
 			sourceLimit: config.SourceLimitConfig{Mode: config.SourceLimitModeError, MaxWidth: 4096, MaxHeight: 4096},
-			wantErr:     false,
+			wantCfg:     image.Config{Width: 4096, Height: 4096},
 		},
 		{
 			name:        "widthExceeded",
 			data:        createPNG(4097, 100),
 			sourceLimit: config.SourceLimitConfig{Mode: config.SourceLimitModeError, MaxWidth: 4096, MaxHeight: 4096},
+			wantCfg:     image.Config{Width: 4097, Height: 100},
 			wantErr:     true, errSubstr: "exceed maximum",
 		},
 		{
 			name:        "heightExceeded",
 			data:        createPNG(100, 4097),
 			sourceLimit: config.SourceLimitConfig{Mode: config.SourceLimitModePassthrough, MaxWidth: 4096, MaxHeight: 4096},
+			wantCfg:     image.Config{Width: 100, Height: 4097},
 			wantErr:     true, errSubstr: "exceed maximum",
 		},
 		{
 			name:        "invalidData",
 			data:        bytes.NewBufferString("not an image"),
+			sourceLimit: config.SourceLimitConfig{Mode: config.SourceLimitModeError, MaxWidth: 4096, MaxHeight: 4096},
+			wantErr:     true, errSubstr: "failed to read image dimensions",
+		},
+		{
+			name:        "emptyData",
+			data:        &bytes.Buffer{},
 			sourceLimit: config.SourceLimitConfig{Mode: config.SourceLimitModeError, MaxWidth: 4096, MaxHeight: 4096},
 			wantErr:     true, errSubstr: "failed to read image dimensions",
 		},
@@ -80,499 +103,284 @@ func TestValidateSourceDimensions(t *testing.T) {
 				assert.Error(t, err)
 				assert.Contains(t, err.Error(), tt.errSubstr)
 			} else {
-				assert.NotNil(t, cfg)
 				assert.NoError(t, err)
 			}
-		})
-	}
-}
-
-func Test_fillMissingDimension(t *testing.T) {
-	img := image.NewRGBA(image.Rect(0, 0, 800, 600))
-
-	tests := []struct {
-		name       string
-		opts       *types.ResizeOption
-		wantWidth  int
-		wantHeight int
-	}{
-		{
-			name:       "bothZero",
-			opts:       &types.ResizeOption{},
-			wantWidth:  800,
-			wantHeight: 600,
-		},
-		{
-			name:       "widthZero",
-			opts:       &types.ResizeOption{Width: 0, Height: 200},
-			wantWidth:  800,
-			wantHeight: 200,
-		},
-		{
-			name:       "heightZero",
-			opts:       &types.ResizeOption{Width: 300, Height: 0},
-			wantWidth:  300,
-			wantHeight: 600,
-		},
-		{
-			name:       "bothSet",
-			opts:       &types.ResizeOption{Width: 300, Height: 200},
-			wantWidth:  300,
-			wantHeight: 200,
-		},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			fillMissingDimension(img, tt.opts)
-			assert.Equal(t, tt.wantWidth, tt.opts.Width)
-			assert.Equal(t, tt.wantHeight, tt.opts.Height)
-		})
-	}
-}
-
-func Test_fitProportional(t *testing.T) {
-	tests := []struct {
-		name                   string
-		srcW, srcH, maxW, maxH int
-		wantW, wantH           int
-	}{
-		{
-			name: "landscapeIntoSquare",
-			srcW: 800, srcH: 400, maxW: 200, maxH: 200,
-			wantW: 200, wantH: 100,
-		},
-		{
-			name: "portraitIntoSquare",
-			srcW: 400, srcH: 800, maxW: 200, maxH: 200,
-			wantW: 100, wantH: 200,
-		},
-		{
-			name: "squareIntoSquare",
-			srcW: 800, srcH: 800, maxW: 200, maxH: 200,
-			wantW: 200, wantH: 200,
-		},
-		{
-			name: "landscapeIntoLandscape",
-			srcW: 1000, srcH: 500, maxW: 400, maxH: 300,
-			wantW: 400, wantH: 200,
-		},
-		{
-			name: "portraitIntoLandscape",
-			srcW: 500, srcH: 1000, maxW: 400, maxH: 300,
-			wantW: 150, wantH: 300,
-		},
-		{
-			name: "exactFit",
-			srcW: 800, srcH: 600, maxW: 800, maxH: 600,
-			wantW: 800, wantH: 600,
-		},
-		{
-			name: "scaleUp",
-			srcW: 100, srcH: 50, maxW: 400, maxH: 400,
-			wantW: 400, wantH: 200,
-		},
-		{
-			name: "verySmallResult",
-			srcW: 1000, srcH: 1, maxW: 2, maxH: 2,
-			wantW: 2, wantH: 1,
-		},
-		{
-			name: "minimumOnePx",
-			srcW: 10000, srcH: 1, maxW: 1, maxH: 1,
-			wantW: 1, wantH: 1,
-		},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			gotW, gotH := fitProportional(tt.srcW, tt.srcH, tt.maxW, tt.maxH)
-			assert.Equal(t, tt.wantW, gotW)
-			assert.Equal(t, tt.wantH, gotH)
+			assert.Equal(t, tt.wantCfg.Width, cfg.Width)
+			assert.Equal(t, tt.wantCfg.Height, cfg.Height)
 		})
 	}
 }
 
 func TestResize(t *testing.T) {
 	tests := []struct {
-		name    string
-		opts    *types.ResizeOption
-		want    string
-		wantErr assert.ErrorAssertionFunc
+		name               string
+		source             string
+		opts               *types.ResizeOption
+		wantW, wantH       int
+		wantAlpha          bool
+		wantErrContains    string
+		data               []byte
+		skipFixtureLoading bool
 	}{
-		// Jpeg
-		{
-			name:    "successWithJpegResize",
-			opts:    &types.ResizeOption{OriginFormat: types.TypeJPEG, Source: "/fixtures/paysage.jpg", Height: 100, Width: 100},
-			want:    "84497d44a7fd7c2a31c8f339a2954f761d1aeeaafb3e5a816f101168f9bfc787",
-			wantErr: assert.NoError,
-		},
-		{
-			name:    "successWithJpegResizeAndQuality",
-			opts:    &types.ResizeOption{OriginFormat: types.TypeJPEG, Source: "/fixtures/paysage.jpg", Height: 100, Width: 100, Quality: 80},
-			want:    "bf5419fd9eb0edc486f581145402ad9196332492fb2a713faa203e9b0d8fe47f",
-			wantErr: assert.NoError,
-		},
-		{
-			name:    "successWithJpegFitCrop",
-			opts:    &types.ResizeOption{OriginFormat: types.TypeJPEG, Fit: types.TypeFitCrop, Source: "/fixtures/paysage.jpg", Height: 100, Width: 100},
-			want:    "51f4ce14ad1261f4e05d9b49b323c78e85506147c9e3425b6b68e10cf5452b9a",
-			wantErr: assert.NoError,
-		},
-		{
-			name:    "successWithJpegFitScaleDownFallbackResize",
-			opts:    &types.ResizeOption{OriginFormat: types.TypeJPEG, Fit: types.TypeFitScaleDown, Source: "/fixtures/paysage.jpg", Height: 100},
-			want:    "cb94c098d8a5d0fbee07efa5b0e6f9e99d42ac9f3c456e4b66b14b1903e61ece",
-			wantErr: assert.NoError,
-		},
+		// No resize
+		{name: "noResize", source: fixtureJPEG, opts: &types.ResizeOption{}, wantW: 1440, wantH: 960},
+
+		// Scale-down (default)
+		{name: "scaleDownBoth", source: fixtureJPEG, opts: &types.ResizeOption{Width: 100, Height: 100}, wantW: 100, wantH: 67},
+		{name: "scaleDownOnlyWidth", source: fixtureJPEG, opts: &types.ResizeOption{Fit: types.TypeFitScaleDown, Width: 100}, wantW: 100, wantH: 67},
+		{name: "scaleDownOnlyHeight", source: fixtureJPEG, opts: &types.ResizeOption{Fit: types.TypeFitScaleDown, Height: 100}, wantW: 150, wantH: 100},
+		{name: "scaleDownNeverEnlarge", source: fixtureJPEG, opts: &types.ResizeOption{Fit: types.TypeFitScaleDown, Width: 2000, Height: 2000}, wantW: 1440, wantH: 960},
 
 		// Crop
-		{
-			name:    "successWithJpegFitCropOnlyWidth",
-			opts:    &types.ResizeOption{OriginFormat: types.TypeJPEG, Fit: types.TypeFitCrop, Source: "/fixtures/paysage.jpg", Width: 100},
-			want:    "460dbfc9dcee0e546dd64e0eb5d3a93c98b4429b4125ac98bb72319eaa2b508f",
-			wantErr: assert.NoError,
-		},
-		{
-			name:    "successWithJpegFitCropOnlyHeight",
-			opts:    &types.ResizeOption{OriginFormat: types.TypeJPEG, Fit: types.TypeFitCrop, Source: "/fixtures/paysage.jpg", Height: 100},
-			want:    "da460737cfef1c09b4f7a76bdc83cc3f2acfe70751da761b622cdee6b27b24bb",
-			wantErr: assert.NoError,
-		},
-		{
-			name:    "successWithJpegFitCropImageSmallerThanTarget",
-			opts:    &types.ResizeOption{OriginFormat: types.TypeJPEG, Fit: types.TypeFitCrop, Source: "/fixtures/paysage.jpg", Width: 2000, Height: 2000},
-			want:    "eae9fb1478e624960382cb7f27a617d94ba71ab723e3c617df29d2449aa69135",
-			wantErr: assert.NoError,
-		},
+		{name: "cropBoth", source: fixtureJPEG, opts: &types.ResizeOption{Fit: types.TypeFitCrop, Width: 100, Height: 100}, wantW: 100, wantH: 100},
+		{name: "cropOnlyWidth", source: fixtureJPEG, opts: &types.ResizeOption{Fit: types.TypeFitCrop, Width: 100}, wantW: 100, wantH: 960},
+		{name: "cropOnlyHeight", source: fixtureJPEG, opts: &types.ResizeOption{Fit: types.TypeFitCrop, Height: 100}, wantW: 1440, wantH: 100},
+		{name: "cropImageSmallerThanTarget", source: fixtureJPEG, opts: &types.ResizeOption{Fit: types.TypeFitCrop, Width: 2000, Height: 2000}, wantW: 1440, wantH: 960},
+		{name: "cropNeverEnlarge", source: fixtureJPEG, opts: &types.ResizeOption{Fit: types.TypeFitCrop, Width: 2000, Height: 500}, wantW: 1440, wantH: 500},
+		{name: "cropPng", source: fixturePNG, opts: &types.ResizeOption{Fit: types.TypeFitCrop, Width: 100, Height: 100}, wantW: 100, wantH: 100},
 
 		// Cover
-		{
-			name:    "successWithJpegFitCover",
-			opts:    &types.ResizeOption{OriginFormat: types.TypeJPEG, Fit: types.TypeFitCover, Source: "/fixtures/paysage.jpg", Height: 100, Width: 100},
-			want:    "51f4ce14ad1261f4e05d9b49b323c78e85506147c9e3425b6b68e10cf5452b9a",
-			wantErr: assert.NoError,
-		},
-		{
-			name:    "successWithJpegFitCoverOnlyWidth",
-			opts:    &types.ResizeOption{OriginFormat: types.TypeJPEG, Fit: types.TypeFitCover, Source: "/fixtures/paysage.jpg", Width: 100},
-			want:    "460dbfc9dcee0e546dd64e0eb5d3a93c98b4429b4125ac98bb72319eaa2b508f",
-			wantErr: assert.NoError,
-		},
-		{
-			name:    "successWithJpegFitCoverOnlyHeight",
-			opts:    &types.ResizeOption{OriginFormat: types.TypeJPEG, Fit: types.TypeFitCover, Source: "/fixtures/paysage.jpg", Height: 100},
-			want:    "da460737cfef1c09b4f7a76bdc83cc3f2acfe70751da761b622cdee6b27b24bb",
-			wantErr: assert.NoError,
-		},
+		{name: "coverBoth", source: fixtureJPEG, opts: &types.ResizeOption{Fit: types.TypeFitCover, Width: 100, Height: 100}, wantW: 100, wantH: 100},
+		{name: "coverOnlyWidth", source: fixtureJPEG, opts: &types.ResizeOption{Fit: types.TypeFitCover, Width: 100}, wantW: 100, wantH: 960},
+		{name: "coverOnlyHeight", source: fixtureJPEG, opts: &types.ResizeOption{Fit: types.TypeFitCover, Height: 100}, wantW: 1440, wantH: 100},
+		{name: "coverEnlarge", source: fixtureJPEG, opts: &types.ResizeOption{Fit: types.TypeFitCover, Width: 2000, Height: 2000}, wantW: 2000, wantH: 2000},
 
 		// Contain
-		{
-			name:    "successWithJpegFitContain",
-			opts:    &types.ResizeOption{OriginFormat: types.TypeJPEG, Fit: types.TypeFitContain, Source: "/fixtures/paysage.jpg", Height: 100, Width: 100},
-			want:    "9e56a9da761376aedf773eb5ecb61c9522bff9a34f25804973a07afa63e16401",
-			wantErr: assert.NoError,
-		},
-		{
-			name:    "successWithJpegFitContainOnlyWidth",
-			opts:    &types.ResizeOption{OriginFormat: types.TypeJPEG, Fit: types.TypeFitContain, Source: "/fixtures/paysage.jpg", Width: 100},
-			want:    "9e56a9da761376aedf773eb5ecb61c9522bff9a34f25804973a07afa63e16401",
-			wantErr: assert.NoError,
-		},
-		{
-			name:    "successWithJpegFitContainOnlyHeight",
-			opts:    &types.ResizeOption{OriginFormat: types.TypeJPEG, Fit: types.TypeFitContain, Source: "/fixtures/paysage.jpg", Height: 100},
-			want:    "cb94c098d8a5d0fbee07efa5b0e6f9e99d42ac9f3c456e4b66b14b1903e61ece",
-			wantErr: assert.NoError,
-		},
+		{name: "containBoth", source: fixtureJPEG, opts: &types.ResizeOption{Fit: types.TypeFitContain, Width: 100, Height: 100}, wantW: 100, wantH: 67},
+		{name: "containOnlyWidth", source: fixtureJPEG, opts: &types.ResizeOption{Fit: types.TypeFitContain, Width: 100}, wantW: 100, wantH: 67},
+		{name: "containOnlyHeight", source: fixtureJPEG, opts: &types.ResizeOption{Fit: types.TypeFitContain, Height: 100}, wantW: 150, wantH: 100},
+		{name: "containEnlarge", source: fixtureJPEG, opts: &types.ResizeOption{Fit: types.TypeFitContain, Width: 2000, Height: 2000}, wantW: 2000, wantH: 1333},
 
 		// Pad
-		{
-			name:    "successWithJpegFitPad",
-			opts:    &types.ResizeOption{OriginFormat: types.TypeJPEG, Fit: types.TypeFitPad, Source: "/fixtures/paysage.jpg", Height: 100, Width: 100},
-			want:    "56b76b439f2fcbf60271a147d4507a01d5903e32077674ad44866d3d32f0b3fc",
-			wantErr: assert.NoError,
-		},
-		{
-			name:    "successWithJpegFitPadOnlyWidth",
-			opts:    &types.ResizeOption{OriginFormat: types.TypeJPEG, Fit: types.TypeFitPad, Source: "/fixtures/paysage.jpg", Width: 100},
-			want:    "24682cefabc7afdc324a33b595f20bb69ebcdb125d6b89cf0f70b05e2358c779",
-			wantErr: assert.NoError,
-		},
-		{
-			name:    "successWithJpegFitPadOnlyHeight",
-			opts:    &types.ResizeOption{OriginFormat: types.TypeJPEG, Fit: types.TypeFitPad, Source: "/fixtures/paysage.jpg", Height: 100},
-			want:    "7785b52dc951512a2cf5eeb223e9891ae1b668f643748dcb72270020acf4d9f1",
-			wantErr: assert.NoError,
-		},
+		{name: "padBoth", source: fixtureJPEG, opts: &types.ResizeOption{Fit: types.TypeFitPad, Width: 100, Height: 100}, wantW: 100, wantH: 100, wantAlpha: true},
+		{name: "padOnlyWidth", source: fixtureJPEG, opts: &types.ResizeOption{Fit: types.TypeFitPad, Width: 100}, wantW: 100, wantH: 960, wantAlpha: true},
+		{name: "padOnlyHeight", source: fixtureJPEG, opts: &types.ResizeOption{Fit: types.TypeFitPad, Height: 100}, wantW: 1440, wantH: 100, wantAlpha: true},
+		{name: "padSameRatio", source: fixtureJPEG, opts: &types.ResizeOption{Fit: types.TypeFitPad, Width: 150, Height: 100}, wantW: 150, wantH: 100},
 
 		// Resize
-		{
-			name:    "successWithJpegFitResize",
-			opts:    &types.ResizeOption{OriginFormat: types.TypeJPEG, Fit: types.TypeResize, Source: "/fixtures/paysage.jpg", Height: 100, Width: 100},
-			want:    "2bd761ee4b02f7ccbfc005e57b73b6a63f5731f723b442f9b5a8bb0abdef41b7",
-			wantErr: assert.NoError,
-		},
-		{
-			name:    "successWithJpegFitResizeOnlyWidth",
-			opts:    &types.ResizeOption{OriginFormat: types.TypeJPEG, Fit: types.TypeResize, Source: "/fixtures/paysage.jpg", Width: 100},
-			want:    "9e56a9da761376aedf773eb5ecb61c9522bff9a34f25804973a07afa63e16401",
-			wantErr: assert.NoError,
-		},
-		{
-			name:    "successWithJpegFitResizeOnlyHeight",
-			opts:    &types.ResizeOption{OriginFormat: types.TypeJPEG, Fit: types.TypeResize, Source: "/fixtures/paysage.jpg", Height: 100},
-			want:    "cb94c098d8a5d0fbee07efa5b0e6f9e99d42ac9f3c456e4b66b14b1903e61ece",
-			wantErr: assert.NoError,
-		},
+		{name: "resizeBoth", source: fixtureJPEG, opts: &types.ResizeOption{Fit: types.TypeResize, Width: 100, Height: 100}, wantW: 100, wantH: 100},
+		{name: "resizeOnlyWidth", source: fixtureJPEG, opts: &types.ResizeOption{Fit: types.TypeResize, Width: 100}, wantW: 100, wantH: 67},
+		{name: "resizeOnlyHeight", source: fixtureJPEG, opts: &types.ResizeOption{Fit: types.TypeResize, Height: 100}, wantW: 150, wantH: 100},
 
-		// Png
-		{
-			name:    "successWithPngResize",
-			opts:    &types.ResizeOption{OriginFormat: types.TypePNG, Source: "/fixtures/paysage.png", Height: 100, Width: 100},
-			want:    "ead06327993c1600352468de72e407715f932eed0dbc6b1f380c55ecdd273dc8",
-			wantErr: assert.NoError,
-		},
-		{
-			name:    "successWithPngFitCrop",
-			opts:    &types.ResizeOption{OriginFormat: types.TypePNG, Fit: types.TypeFitCrop, Source: "/fixtures/paysage.png", Height: 100, Width: 100},
-			want:    "0d8502755ef6456be16406f7575e678347a2b5e3c79af0c96b5791f75234fc05",
-			wantErr: assert.NoError,
-		},
+		// Errors
+		{name: "failedEmpty", data: []byte{}, skipFixtureLoading: true, opts: &types.ResizeOption{Width: 100}, wantErrContains: "empty image"},
+		{name: "failedEmptyNoResize", data: []byte{}, skipFixtureLoading: true, opts: &types.ResizeOption{}, wantErrContains: "empty image"},
+		{name: "failedEmptyFillDimension", data: []byte{}, skipFixtureLoading: true, opts: &types.ResizeOption{Fit: types.TypeFitPad, Width: 100}, wantErrContains: "empty image"},
+		{name: "failedInvalid", data: []byte("not an image"), skipFixtureLoading: true, opts: &types.ResizeOption{Width: 100}, wantErrContains: "not in a known format"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			var errOpen, errEncode error
-			var file io.Reader
-			var format imaging.Format
-			var optsEncode imaging.EncodeOption
-
-			if filepath.Ext(tt.opts.Source) == ".jpg" {
-				format = imaging.JPEG
-				if tt.opts.Quality != 0 {
-					optsEncode = imaging.JPEGQuality(tt.opts.Quality)
-				}
-				file, errOpen = os.Open("../fixtures/paysage.jpg")
-			} else if filepath.Ext(tt.opts.Source) == ".png" {
-				format = imaging.PNG
-				file, errOpen = os.Open("../fixtures/paysage.png")
-			} else {
-				assert.Fail(t, "Unknown file extension")
+			data := tt.data
+			if !tt.skipFixtureLoading {
+				data = readFixture(t, tt.source)
 			}
-
-			assert.NoError(t, errOpen)
-			img, _, errDecode := image.Decode(file)
-			assert.NoError(t, errDecode)
-
-			got := Resize(img, tt.opts)
-			w := &bytes.Buffer{}
-			if optsEncode != nil {
-				errEncode = imaging.Encode(w, got, format, optsEncode)
-			} else {
-				errEncode = imaging.Encode(w, got, format)
+			img, err := Resize(data, tt.opts)
+			if tt.wantErrContains != "" {
+				require.Error(t, err)
+				assert.Contains(t, err.Error(), tt.wantErrContains)
+				return
 			}
-			assert.NoError(t, errEncode)
-			if got != nil {
-				shaSum, errSha := hash.GenerateSHA256(w)
-				assert.NoError(t, errSha)
-				assert.Equal(t, tt.want, shaSum)
-			}
+			require.NoError(t, err)
+			defer img.Close()
+			assert.Equal(t, tt.wantW, img.Width(), "width")
+			assert.Equal(t, tt.wantH, img.Height(), "height")
+			assert.Equal(t, tt.wantAlpha, img.HasAlpha(), "alpha")
 		})
 	}
+}
+
+func TestResize_PadTransparentBackground(t *testing.T) {
+	img, err := Resize(readFixture(t, fixtureJPEG), &types.ResizeOption{Fit: types.TypeFitPad, Width: 100, Height: 100})
+	require.NoError(t, err)
+	defer img.Close()
+
+	corner, err := img.GetPoint(0, 0)
+	require.NoError(t, err)
+	assert.Equal(t, float64(0), corner[3], "padding must be transparent")
+	center, err := img.GetPoint(50, 50)
+	require.NoError(t, err)
+	assert.Equal(t, float64(255), center[3], "image must be opaque")
 }
 
 func TestFormat(t *testing.T) {
-	path := "../fixtures/paysage.jpg"
 	tests := []struct {
-		name    string
-		opts    *types.ResizeOption
-		wantFn  func() string
-		wantErr assert.ErrorAssertionFunc
+		name     string
+		opts     *types.ResizeOption
+		wantType vips.ImageType
+		wantErr  bool
 	}{
-		{
-			name: "successFormatAvif",
-			opts: &types.ResizeOption{Format: types.TypeAVIF},
-			wantFn: func() string {
-				w := &bytes.Buffer{}
-				file, err := os.Open(path)
-				assert.NoError(t, err)
-
-				img, _, err := image.Decode(file)
-				assert.NoError(t, err)
-				err = avif.Encode(w, img, avif.Options{Speed: avif.DefaultSpeed, Quality: avif.DefaultQuality})
-				assert.NoError(t, err)
-
-				shaSum, err := hash.GenerateSHA256(w)
-				assert.NoError(t, err)
-				return shaSum
-			},
-			wantErr: assert.NoError,
-		},
-		{
-			name: "successFormatWebP",
-			opts: &types.ResizeOption{Format: types.TypeWEBP},
-			wantFn: func() string {
-				w := &bytes.Buffer{}
-				file, err := os.Open(path)
-				assert.NoError(t, err)
-				img, _, err := image.Decode(file)
-				assert.NoError(t, err)
-				err = webp.Encode(w, img, nil)
-				assert.NoError(t, err)
-
-				shaSum, err := hash.GenerateSHA256(w)
-				assert.NoError(t, err)
-				return shaSum
-			},
-			wantErr: assert.NoError,
-		},
-		{
-			name: "successFormatJpeg",
-			opts: &types.ResizeOption{Format: types.TypeJPEG, OriginFormat: types.TypeJPEG},
-			wantFn: func() string {
-				w := &bytes.Buffer{}
-				file, err := os.Open(path)
-				assert.NoError(t, err)
-				img, _, err := image.Decode(file)
-				assert.NoError(t, err)
-				err = imaging.Encode(w, img, imaging.JPEG)
-				assert.NoError(t, err)
-
-				shaSum, err := hash.GenerateSHA256(w)
-				assert.NoError(t, err)
-				return shaSum
-			},
-			wantErr: assert.NoError,
-		},
-		{
-			name: "successFormatJpegWithOptQuality",
-			opts: &types.ResizeOption{Format: types.TypeJPEG, OriginFormat: types.TypeJPEG, Quality: 60},
-			wantFn: func() string {
-				w := &bytes.Buffer{}
-				file, err := os.Open(path)
-				assert.NoError(t, err)
-				img, _, err := image.Decode(file)
-				assert.NoError(t, err)
-				err = imaging.Encode(w, img, imaging.JPEG, imaging.JPEGQuality(60))
-				assert.NoError(t, err)
-
-				shaSum, err := hash.GenerateSHA256(w)
-				assert.NoError(t, err)
-				return shaSum
-			},
-			wantErr: assert.NoError,
-		},
-		{
-			name:    "failedUnsupportedFormat",
-			opts:    &types.ResizeOption{Format: types.TypeText},
-			wantFn:  func() string { return "no-format" },
-			wantErr: assert.Error,
-		},
-		{
-			name:    "failedNoTypeFormat",
-			opts:    &types.ResizeOption{Format: types.TypeJPEG, OriginFormat: types.TypeText},
-			wantFn:  func() string { return "no-format" },
-			wantErr: assert.Error,
-		},
+		{name: "successFormatAvif", opts: &types.ResizeOption{Format: types.TypeAVIF}, wantType: vips.ImageTypeAVIF},
+		{name: "successFormatWebP", opts: &types.ResizeOption{Format: types.TypeWEBP}, wantType: vips.ImageTypeWEBP},
+		{name: "successFormatJpeg", opts: &types.ResizeOption{Format: types.TypeJPEG}, wantType: vips.ImageTypeJPEG},
+		{name: "successFormatJpegWithOptQuality", opts: &types.ResizeOption{Format: types.TypeJPEG, Quality: 60}, wantType: vips.ImageTypeJPEG},
+		{name: "successFormatPng", opts: &types.ResizeOption{Format: types.TypePNG}, wantType: vips.ImageTypePNG},
+		{name: "failedUnsupportedFormat", opts: &types.ResizeOption{Format: types.TypeText}, wantErr: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			var file io.Reader
-			file, errOpen := os.Open(path)
-			assert.NoError(t, errOpen)
-			img, _, errDecode := image.Decode(file)
-			assert.NoError(t, errDecode)
-			got := &bytes.Buffer{}
-			err := Format(got, img, tt.opts)
-			tt.wantErr(t, err)
-			if got.Len() > 0 {
-				hasher := sha256.New()
-				_, err = io.Copy(hasher, got)
-				assert.NoError(t, err)
-				shaSum := hex.EncodeToString(hasher.Sum(nil))
-				assert.Equal(t, tt.wantFn(), shaSum)
+			img, err := Resize(readFixture(t, fixtureJPEG), &types.ResizeOption{Width: 200})
+			require.NoError(t, err)
+			defer img.Close()
+
+			got, err := Format(img, tt.opts)
+			if tt.wantErr {
+				assert.Error(t, err)
+				return
 			}
+			require.NoError(t, err)
+			out := decodeHeader(t, got)
+			assert.Equal(t, tt.wantType, out.Format())
+			assert.Equal(t, 200, out.Width())
+			assert.Equal(t, 133, out.Height())
 		})
 	}
+}
+
+func TestFormat_JpegQuality(t *testing.T) {
+	sizeWithQuality := func(quality int) int {
+		img, err := Resize(readFixture(t, fixtureJPEG), &types.ResizeOption{Width: 400})
+		require.NoError(t, err)
+		defer img.Close()
+		got, err := Format(img, &types.ResizeOption{Format: types.TypeJPEG, Quality: quality})
+		require.NoError(t, err)
+		return len(got)
+	}
+	assert.Less(t, sizeWithQuality(50), sizeWithQuality(0), "default quality (95) must produce a bigger file than quality 50")
+}
+
+func TestFormat_StripMetadata(t *testing.T) {
+	img, err := Resize(readFixture(t, fixtureJPEG), &types.ResizeOption{Width: 100})
+	require.NoError(t, err)
+	defer img.Close()
+	got, err := Format(img, &types.ResizeOption{Format: types.TypeJPEG})
+	require.NoError(t, err)
+	out := decodeHeader(t, got)
+	assert.False(t, out.HasICCProfile())
+	assert.Empty(t, out.GetExif())
 }
 
 func TestTransform(t *testing.T) {
-	path := "../fixtures/paysage.jpg"
-
 	tests := []struct {
-		name    string
-		file    io.ReadCloser
-		opts    *types.ResizeOption
-		wantFn  func() string
-		wantErr assert.ErrorAssertionFunc
+		name         string
+		data         []byte
+		opts         *types.ResizeOption
+		wantData     []byte
+		wantType     vips.ImageType
+		wantW, wantH int
+		wantErr      string
 	}{
 		{
-			name:    "successNothingToDo",
-			opts:    &types.ResizeOption{Format: types.TypeText, OriginFormat: types.TypeText},
-			file:    io.NopCloser(strings.NewReader("unknown")),
-			wantFn:  func() string { return "b23a6a8439c0dde5515893e7c90c1e3233b8616e634470f20dc4928bcf3609bc" },
-			wantErr: assert.NoError,
+			name:     "successNothingToDo",
+			data:     []byte("unknown"),
+			opts:     &types.ResizeOption{Format: types.TypeText, OriginFormat: types.TypeText},
+			wantData: []byte("unknown"),
 		},
 		{
-			name:    "success",
-			opts:    &types.ResizeOption{Format: types.TypeJPEG, OriginFormat: types.TypeJPEG, Width: 100},
-			wantFn:  func() string { return "84497d44a7fd7c2a31c8f339a2954f761d1aeeaafb3e5a816f101168f9bfc787" },
-			wantErr: assert.NoError,
+			name:     "successResize",
+			opts:     &types.ResizeOption{Format: types.TypeJPEG, OriginFormat: types.TypeJPEG, Width: 100},
+			wantType: vips.ImageTypeJPEG, wantW: 100, wantH: 67,
 		},
 		{
-			name:    "successWithBlur",
-			opts:    &types.ResizeOption{Format: types.TypeJPEG, OriginFormat: types.TypeJPEG, Width: 100, Blur: 1},
-			wantFn:  func() string { return "a48a8d06db5b7a063a4b9aa38b54c945c471fd74c7a0b100eba8ff1366393a63" },
-			wantErr: assert.NoError,
+			name:     "successFormatOnly",
+			opts:     &types.ResizeOption{Format: types.TypeWEBP, OriginFormat: types.TypeJPEG},
+			wantType: vips.ImageTypeWEBP, wantW: 1440, wantH: 960,
 		},
 		{
-			name:    "successWithFitCropOnlyWidth",
-			opts:    &types.ResizeOption{Format: types.TypeJPEG, OriginFormat: types.TypeJPEG, Fit: types.TypeFitCrop, Width: 100},
-			wantFn:  func() string { return "460dbfc9dcee0e546dd64e0eb5d3a93c98b4429b4125ac98bb72319eaa2b508f" },
-			wantErr: assert.NoError,
+			name:     "successResizeToAvif",
+			opts:     &types.ResizeOption{Format: types.TypeAVIF, OriginFormat: types.TypeJPEG, Width: 300},
+			wantType: vips.ImageTypeAVIF, wantW: 300, wantH: 200,
+		},
+		{
+			name:     "successWithBlur",
+			opts:     &types.ResizeOption{Format: types.TypeJPEG, OriginFormat: types.TypeJPEG, Width: 100, Blur: 1},
+			wantType: vips.ImageTypeJPEG, wantW: 100, wantH: 67,
+		},
+		{
+			name:     "successWithFitCropOnlyWidth",
+			opts:     &types.ResizeOption{Format: types.TypeJPEG, OriginFormat: types.TypeJPEG, Fit: types.TypeFitCrop, Width: 100},
+			wantType: vips.ImageTypeJPEG, wantW: 100, wantH: 960,
+		},
+		{
+			name:     "successPadToPngKeepsAlpha",
+			opts:     &types.ResizeOption{Format: types.TypePNG, OriginFormat: types.TypeJPEG, Fit: types.TypeFitPad, Width: 100, Height: 100},
+			wantType: vips.ImageTypePNG, wantW: 100, wantH: 100,
+		},
+		{
+			// Every adjustment on an image with alpha (added by pad): the pipeline branches on the alpha
+			// channel and must still be read in a single pass.
+			name: "successPadWithAllAdjustments",
+			opts: &types.ResizeOption{Format: types.TypePNG, OriginFormat: types.TypeJPEG, Fit: types.TypeFitPad, Width: 300, Height: 300,
+				Blur: 1, Brightness: 10, Saturation: 20, Contrast: 10, Sharpen: 1, Gamma: 1.2},
+			wantType: vips.ImageTypePNG, wantW: 300, wantH: 300,
+		},
+		{
+			name:     "successPngAllAdjustmentsToWebp",
+			data:     readFixture(t, fixturePNG),
+			opts:     &types.ResizeOption{Format: types.TypeWEBP, OriginFormat: types.TypePNG, Width: 300, Blur: 1, Brightness: -10, Saturation: -20, Contrast: -10, Sharpen: 2, Gamma: 0.8},
+			wantType: vips.ImageTypeWEBP, wantW: 300, wantH: 200,
 		},
 		{
 			name:    "failedToDecode",
-			file:    io.NopCloser(strings.NewReader("unknown")),
+			data:    []byte("unknown"),
 			opts:    &types.ResizeOption{Format: types.TypeJPEG, OriginFormat: types.TypeJPEG, Width: 100},
-			wantErr: assert.Error,
+			wantErr: "failed to decode image",
 		},
 		{
 			name:    "failedToFormat",
-			opts:    &types.ResizeOption{Format: types.TypeJPEG, OriginFormat: types.TypeText, Width: 100},
-			wantErr: assert.Error,
+			opts:    &types.ResizeOption{Format: types.TypeText, OriginFormat: types.TypeJPEG, Width: 100},
+			wantErr: "failed to format image",
 		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			var errOpen error
-			var file io.ReadCloser
-			file, errOpen = os.Open(path)
-			assert.NoError(t, errOpen)
-			if tt.file != nil {
-				file = tt.file
+			data := tt.data
+			if data == nil {
+				data = readFixture(t, fixtureJPEG)
 			}
-			got := &bytes.Buffer{}
-			_, _ = io.Copy(got, file)
-			err := Transform(got, tt.opts)
-			if !tt.wantErr(t, err, fmt.Sprintf("Transform(%v, %v)", file, tt.opts)) {
+			buf := bytes.NewBuffer(data)
+			err := Transform(buf, tt.opts)
+			if tt.wantErr != "" {
+				require.Error(t, err)
+				assert.Contains(t, err.Error(), tt.wantErr)
 				return
 			}
-			if got.Len() > 0 {
-				hasher := sha256.New()
-				_, err = io.Copy(hasher, got)
-				assert.NoError(t, err)
-				shaSum := hex.EncodeToString(hasher.Sum(nil))
-				assert.Equal(t, tt.wantFn(), shaSum)
+			require.NoError(t, err)
+			if tt.wantData != nil {
+				assert.Equal(t, tt.wantData, buf.Bytes())
+				return
 			}
-
+			out := decodeHeader(t, buf.Bytes())
+			assert.Equal(t, tt.wantType, out.Format())
+			assert.Equal(t, tt.wantW, out.Width())
+			assert.Equal(t, tt.wantH, out.Height())
 		})
 	}
 }
 
-func TestAdjust(t *testing.T) {
-	file, errOpen := os.Open("../fixtures/paysage.png")
-	assert.NoError(t, errOpen)
-	img, _, errDecode := image.Decode(file)
-	assert.NoError(t, errDecode)
-	got := Adjust(img, &types.ResizeOption{})
-	assert.NotNil(t, got)
+func TestTransform_ReusedBuffer(t *testing.T) {
+	// The HTTP layer reuses pooled buffers: the result must not keep any byte of the source.
+	src := readFixture(t, fixtureJPEG)
+	buf := bytes.NewBuffer(make([]byte, 0, len(src)*2))
+	buf.Write(src)
+	require.NoError(t, Transform(buf, &types.ResizeOption{Format: types.TypeJPEG, OriginFormat: types.TypeJPEG, Width: 50}))
+	assert.Less(t, buf.Len(), len(src))
+	out := decodeHeader(t, buf.Bytes())
+	assert.Equal(t, 50, out.Width())
+}
+
+func TestNormalize(t *testing.T) {
+	img, err := Resize(readFixture(t, fixturePNG), &types.ResizeOption{Width: 50})
+	require.NoError(t, err)
+	defer img.Close()
+
+	require.NoError(t, img.ToColorSpace(vips.InterpretationRGB16))
+	require.Equal(t, vips.BandFormatUshort, img.BandFormat())
+	require.NoError(t, normalize(img))
+	assert.Equal(t, vips.BandFormatUchar, img.BandFormat())
+	assert.Equal(t, vips.InterpretationSRGB, img.Interpretation())
+
+	require.NoError(t, img.ToColorSpace(vips.InterpretationGrey16))
+	require.NoError(t, normalize(img))
+	assert.Equal(t, vips.InterpretationBW, img.Interpretation())
+	assert.Equal(t, vips.BandFormatUchar, img.BandFormat())
 }

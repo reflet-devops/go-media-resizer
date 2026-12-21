@@ -41,6 +41,7 @@ func TestDefaultConfig(t *testing.T) {
 				MaxWidth:  DefaultMaxSourceWidth,
 				MaxHeight: DefaultMaxSourceHeight,
 			},
+			Image: ImageConfig{Concurrency: DefaultImageConcurrency},
 		},
 		got,
 	)
